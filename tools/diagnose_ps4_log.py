@@ -165,7 +165,7 @@ def parse_report(text):
             continue
         if line.startswith("PBS PROBLEMS"):
             continue
-        match = re.match(r"^CRASH sig=([0-9a-f]{2}) rip=?([0-9a-f]{16,17}) address=?([0-9a-f]{16,17})", line)
+        match = re.match(r"^CRASH sig=([0-9a-f]{2}) (?:\([A-Za-z_0-9]+\) )?rip=?([0-9a-f]{16,17}) address=?([0-9a-f]{16,17})", line)
         if match:
             findings.append(finding(
                 "crash", "fatal", "crash", line_no,

@@ -751,7 +751,8 @@ int main(int argc, char **argv) {
   if (!startup_report) {
     /* Without a report every later failure would be silent. */
     notify("PBS: cannot write /data/pbs/inject.txt (storage full or read-only?)");
-    return 1;
+    /* Still close session.state, or the next launch reports an unclean run. */
+    return session_end(1, "report file not writable");
   }
   fprintf(startup_report, "PBS startup firmware=0x%08x capture_profile=%s\n",
           kernel_get_fw_version(),
