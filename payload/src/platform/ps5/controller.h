@@ -9,10 +9,25 @@
 #error "PBS_PS5_CONTROLLER must be 0 or 1"
 #endif
 
+/* Registration breaker. A marker file is on disk while the virtual pad is
+ * being registered (libScePad load, scePadInit, privilege, AddDevice) and is
+ * removed when that ends, successfully or not. If it is still there at the
+ * next launch, the payload or the whole console died during registration:
+ * the controller stays off until the user asks for it again. */
+#ifndef PBS_CONTROLLER_PENDING
+#define PBS_CONTROLLER_PENDING "/data/pbs/controller.pending"
+#endif
+
 #if PBS_PS5_CONTROLLER
 void pbs_ps5_controller_configure(void);
+/* 1 when a previous run died while registering the controller. */
+int pbs_ps5_controller_registration_crashed(void);
+/* Forget a previous crash; the next registration is attempted again. */
+void pbs_ps5_controller_clear_crash(void);
 #else
 static inline void pbs_ps5_controller_configure(void) {
   /* The common HTTP routes report unsupported without a configured backend. */
 }
+static inline int pbs_ps5_controller_registration_crashed(void) { return 0; }
+static inline void pbs_ps5_controller_clear_crash(void) {}
 #endif

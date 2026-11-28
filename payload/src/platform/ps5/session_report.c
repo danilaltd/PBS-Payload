@@ -85,6 +85,20 @@ void pbs_session_state_set(const char *line, unsigned length) {
   off_t end = lseek(session_state_fd, 0, SEEK_CUR);
   /* A failed truncate leaves a longer stale tail; the first line still wins. */
   if (end >= 0 && ftruncate(session_state_fd, end)) return;
+  (void)fsync(session_state_fd);
+}
+
+void pbs_session_sync(FILE *report) {
+  if (!report) return;
+  fflush(report);
+  (void)fsync(fileno(report));
+}
+
+void pbs_session_sync_directory(const char *path) {
+  int fd = path ? open(path, O_RDONLY) : -1;
+  if (fd < 0) return;
+  (void)fsync(fd);
+  close(fd);
 }
 
 int pbs_session_state_open(const char *path, const char *running_line) {
@@ -145,6 +159,7 @@ void pbs_session_section(FILE *report, const char *title, ...) {
   vsnprintf(text, sizeof text, title, arguments);
   va_end(arguments);
   fprintf(report, "\n== %s [+%.3fs] ==\n", text, session_elapsed());
+  pbs_session_sync(report);
 }
 
 static unsigned put_text(char *out, unsigned size, unsigned at, const char *text) {
@@ -226,6 +241,7 @@ static void crash_handler(int signal_number, siginfo_t *info, void *context) {
       "The payload stopped on a fatal signal. Report this file with inject.1.txt;"
       " rip/main+offset locate the faulting code.\n";
   write_all(session_report_fd, hint, sizeof hint - 1);
+  if (session_report_fd >= 0) (void)fsync(session_report_fd);
   pbs_problem_raw(line, length);
   char state[200] = "crashed ";
   unsigned state_length = 8;

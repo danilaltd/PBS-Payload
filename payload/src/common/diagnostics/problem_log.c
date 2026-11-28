@@ -109,8 +109,17 @@ static void pbs_problem_write_all(int fd, const char *line, unsigned length) {
   }
 }
 
+/* fsync is async-signal-safe, so crash handlers may call this too. A record
+ * that only reached the kernel is lost when the whole console crashes. */
+static void pbs_problem_sync(void) {
+  if (pbs_problem_fd >= 0) (void)fsync(pbs_problem_fd);
+}
+
 void pbs_problem_raw(const char *line, unsigned length) {
-  if (pbs_problem_fd >= 0) pbs_problem_write_all(pbs_problem_fd, line, length);
+  if (pbs_problem_fd >= 0) {
+    pbs_problem_write_all(pbs_problem_fd, line, length);
+    pbs_problem_sync();
+  }
 }
 
 int pbs_problem_open(const char *path, const char *context) {
@@ -166,7 +175,10 @@ void pbs_problem_record(FILE *log, pbs_problem_severity severity, const char *st
   if (length > 0) {
     if (length >= (int)sizeof line) length = (int)sizeof line - 1;
     if (log) fwrite(line, 1, (size_t)length, log);
-    if (pbs_problem_fd >= 0) pbs_problem_write_all(pbs_problem_fd, line, (unsigned)length);
+    if (pbs_problem_fd >= 0) {
+      pbs_problem_write_all(pbs_problem_fd, line, (unsigned)length);
+      pbs_problem_sync();
+    }
   }
 }
 
@@ -185,6 +197,7 @@ void pbs_problem_finish(FILE *log, int exit_status) {
     if (log) fwrite(line, 1, (size_t)length, log);
     if (pbs_problem_fd >= 0) {
       pbs_problem_write_all(pbs_problem_fd, line, (unsigned)length);
+      pbs_problem_sync();
       close(pbs_problem_fd);
       pbs_problem_fd = -1;
     }

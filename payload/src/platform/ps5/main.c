@@ -146,6 +146,7 @@ static void session_problem(FILE *report, pbs_problem_severity severity,
   }
   if (!session_started) return;
   pbs_problem_record(report, severity, stage, code, 0, "%s", text);
+  pbs_session_sync(report);
   if (severity >= PBS_PROBLEM_FAIL && !session_first_stage[0]) {
     session_first_code = code;
     snprintf(session_first_stage, sizeof session_first_stage, "%s", stage ? stage : "-");
@@ -209,6 +210,7 @@ static void session_begin(const char *arguments, int controller_enabled,
                       firmware);
     fclose(report);
   }
+  pbs_session_sync_directory(PBS_DATA_DIR);
   session_report_fd = open(PBS_DATA_DIR "/inject.txt", O_WRONLY | O_APPEND | O_CREAT, 0666);
   if (session_report_fd >= 0) pbs_session_install_crash_handler(session_report_fd, (uintptr_t)main);
 }
@@ -233,6 +235,7 @@ static int session_end(int status, const char *termination) {
       fprintf(report, "First Problem:     none\n");
     }
     pbs_problem_finish(report, status);
+    pbs_session_sync(report);
     fclose(report);
   }
   char state[64];
@@ -660,7 +663,7 @@ int main(int argc, char **argv) {
     if (n < 0) break;
     used += n;
   }
-  if (strcmp(mode, "avserve")) { notify("PBS: use avserve [720p|1080p|1440p|2160p] [bitrate=N] [minqp=N] [norate] [offsetdump] [dependencydump] [moduledump] [noaudio] [nocontroller] [port]"); return 1; }
+  if (strcmp(mode, "avserve")) { notify("PBS: use avserve [720p|1080p|1440p|2160p] [bitrate=N] [minqp=N] [norate] [offsetdump] [dependencydump] [moduledump] [noaudio] [nocontroller] [controller] [port]"); return 1; }
   char *serve_args[] = {argv[0], "avopenfast", "SceRemotePlay", "grant", "11", "2", "0", PBS_STRINGIFY(PBS_HTTP_DEFAULT_PORT), "2560", "1440", "1"};
 #if defined(PBS_PS5_DEFAULT_1080P)
   serve_args[4] = "12"; serve_args[8] = "1920"; serve_args[9] = "1080";
@@ -676,6 +679,9 @@ int main(int argc, char **argv) {
   int module_file_dump = 0;
   int diagnostic_open_only = 0;
   int controller_enabled = PBS_PS5_CONTROLLER;
+  /* "controller" re-enables the virtual pad after the registration breaker
+   * switched it off (see controller.h). */
+  int controller_forced = 0;
 #ifdef PBS_PS5_OFFSET_DUMP_DEFAULT
   offset_dump = 1;
 #endif
@@ -719,6 +725,8 @@ int main(int argc, char **argv) {
         module_file_dump = 1;
       } else if (!strcmp(argv[i], "nocontroller")) {
         controller_enabled = 0;
+      } else if (!strcmp(argv[i], "controller")) {
+        controller_forced = 1;
       }
     }
     requested_video_budget = requested_video_bitrate;
@@ -731,6 +739,7 @@ int main(int argc, char **argv) {
       if (!strcmp(argv[i], "dependencydump")) continue;
       if (!strcmp(argv[i], "moduledump")) continue;
       if (!strcmp(argv[i], "nocontroller")) continue;
+      if (!strcmp(argv[i], "controller")) continue;
       if (!strcmp(argv[i], "noaudio")) { audio_mode = 0; continue; }
       if (!strcmp(argv[i], "720p")) { automatic_resolution = 0; serve_args[4] = "12"; serve_args[8] = "1280"; serve_args[9] = "720"; continue; }
       if (!strcmp(argv[i], "1080p")) { automatic_resolution = 0; serve_args[4] = "12"; serve_args[8] = "1920"; serve_args[9] = "1080"; continue; }
@@ -752,16 +761,39 @@ int main(int argc, char **argv) {
     notify("PBS is already running.\nUse its dashboard, or stop it before injecting again.");
     return 0;
   }
-  if (mkdir(PBS_DATA_DIR, 0777) && errno != EEXIST) {
-    notify("PBS: cannot create /data/pbs");
-    return 1;
+  if (mkdir(PBS_DATA_DIR, 0777)) {
+    if (errno != EEXIST) {
+      notify("PBS: cannot create /data/pbs");
+      return 1;
+    }
+  } else {
+    /* A new directory entry lives in /data's metadata. Without this sync a
+     * console crash a few seconds later removes the folder and every report
+     * written into it (seen as "PBS never recreates /data/pbs"). */
+    pbs_session_sync_directory("/data");
   }
   struct stat data_directory;
   if (stat(PBS_DATA_DIR, &data_directory) || !S_ISDIR(data_directory.st_mode)) {
     notify("PBS: /data/pbs is not a folder. Remove that file and retry.");
     return 1;
   }
+  int controller_breaker = 0;
+  if (controller_enabled) {
+    if (controller_forced) pbs_ps5_controller_clear_crash();
+    else if (pbs_ps5_controller_registration_crashed()) {
+      controller_enabled = 0;
+      controller_breaker = 1;
+    }
+  }
   session_begin(launch_arguments, controller_enabled, instance);
+  if (controller_breaker) {
+    FILE *report = open_report("inject.txt", "a");
+    session_problem(report, PBS_PROBLEM_WARN, "controller", 0,
+                    "previous run died while registering the controller; disabled until launched with 'controller'");
+    if (report) fclose(report);
+    notify("PBS: controller disabled.\nThe last attempt to register it crashed. "
+           "Launch with 'controller' to try again.");
+  }
   FILE *startup_report = open_report("inject.txt", "a");
   if (!startup_report) {
     /* Without a report every later failure would be silent. */
@@ -1165,6 +1197,9 @@ avopen_retry:;
       pbs_ps5_dump_request(f, "before OpenVideo", scratch_zero + 8, avcap->request_size);
       offset_dumped = dump_this_open = 1;
     }
+    /* OpenVideo is the call most likely to stall the encoder or the console:
+     * the request dump and every line before it must already be on disk. */
+    pbs_session_sync(f);
     open_attempted = 1;
     long rc = fn_open ? call(&ctx, fn_open,
                               (uint64_t[6]){(uint64_t)base, (uint64_t)base + 8, 0, 0, 0, 0}) : LONG_MIN;
