@@ -253,8 +253,12 @@ class GenerateOffsetsTests(unittest.TestCase):
         expected = offsets.read_profile_fields(PROFILES / "510.c")
         native = offsets.constructor_layout(bytes(image), 0x298)
         self.assertEqual(native.pop("constructor"), start)
+        # This synthetic image only carries the header and descriptor stores,
+        # so its recovered constants cannot equal the real 5.10 catalogue.
+        self.assertTrue(native.pop("initializers"))
         self.assertEqual(native, {k:v for k,v in expected.items()
-                         if k not in ("open_video", "ipc_command", "size", "kind", "constructor")})
+                         if k not in ("open_video", "ipc_command", "size", "kind",
+                                      "constructor", "initializers")})
         # A 6.02-sized image group cannot be smuggled into a 5.10 header.
         struct.pack_into("<QQ", image, 0x920, 0xf8, 0x40)
         with self.assertRaises(ValueError):

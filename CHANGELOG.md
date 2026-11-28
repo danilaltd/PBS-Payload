@@ -3,7 +3,10 @@
 Notable changes to PBS Payload. `VERSION` at the repository root holds the
 numeric version; a release tag may add a suffix (`v0.2.0-beta.1`).
 
-## Unreleased
+## v0.4.0-beta.7 — 2026-11-28
+
+Beta, pre-release. FW 11.00 support, a firmware-independent automatic 1080p
+choice, one payload instance per console and a structured session report.
 
 ### PS5 capture
 
@@ -13,6 +16,49 @@ numeric version; a release tag may add a suffix (`v0.2.0-beta.1`).
   constructor-built request with `0x81950001` on every attempt — the same
   signature FW 9.40 showed before the beta.3 synthetic request was adopted.
   The runtime log now says `synthetic-constructor-fallback` for both firmwares.
+- Add the exact FW 11.00 profile (`0x11000043`, issue #20): request `0x2e0`,
+  kind `0x1a0`, constructor `0x57418`. The dump yielded no constructor
+  initializers, so 11.00 opens through the synthetic request path. Other 11.00
+  builds stay refused.
+- Choose 1080p for the automatic profile from the video-out mode the admitted
+  session reads right before `OpenVideo`, on every firmware. The preflight query
+  fails on 13.20 and 13.60 ("Preflight videoOutMode unavailable"), so the
+  previous 13.60 fix started every 13.60 console at 1080p, 4K TVs included.
+  Now a 1080p-class output (`0x10`, `0x14`: issues #15, #20) releases the
+  admission before any `OpenVideo` and retries once at 1080p, while 4K outputs
+  (`0x138`, `0x13c`) keep 1440p. The 12.40/12.70 pairs and the conservative
+  10.01/13.42 startup are unchanged. A test replays every hardware report on
+  file against this decision.
+- An exact profile without constructor initializers now uses the synthetic
+  request instead of being refused at runtime; a malformed catalogue is still
+  refused.
+- Live streaming no longer needs `/data/pbs/h264.stream` to be writable: that
+  diagnostic file is only opened for timed captures.
+
+### Reliability and diagnostics
+
+- Refuse a second PBS instance. A second injection used to move to the next
+  HTTP port, attach to SceRemotePlay again, borrow the first instance's
+  resource callback and send `ChangeState(STOP)` for its feature on cleanup.
+- `inject.txt` is now a per-session report modelled on macOS crash reports:
+  header, timeline sections per capture attempt, summary with the first
+  problem and a hint, and a `Crash` block on fatal signals. The previous four
+  sessions are kept as `inject.1.txt`…`inject.4.txt`; nothing grows across
+  launches any more (one report had passed 225k lines).
+- New `problems.txt` index and `session.state` marker for PS5; the next launch
+  reports whether the previous session crashed or never finished.
+- Decode PS5 codes `0x81950001`, `0x81950008`, `0x80c78000` and `0x819b0007`
+  in reports and in `tools/diagnose_ps4_log.py`.
+- Name an unwritable `/data/pbs` (a file in its place, storage full) in a
+  notification instead of exiting silently.
+- Controller: breadcrumb lines before the export lookup and `scePadInit`, so the
+  FW 12.00 controller crash from issue #9 can be located.
+
+### Tooling
+
+- `tools/generate_ps5_offsets.py` keeps constructor initializers when it
+  re-reads a profile, and validates their sizes and count; `--infer` drops them
+  on purpose. The two generator tests that failed on master pass again.
 
 ## v0.4.0-beta.2 — 2026-11-07
 

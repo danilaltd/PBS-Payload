@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 
 
 
+#include "common/diagnostics/problem_log.h"
 #include "common/http/server.h"
 #include "common/input/controller.h"
 #include "common/media/profiles.h"
@@ -33,8 +35,20 @@
 #include "platform/ps5/controller.h"
 #include "platform/ps5/request_template.h"
 #include "platform/ps5/worker.h"
+#include "platform/ps5/instance_guard.h"
+#include "platform/ps5/session_report.h"
 
 #define PBS_PS5_RUNTIME_REVISION "native-request-v3"
+#define PBS_STRINGIFY_VALUE(value) #value
+#define PBS_STRINGIFY(value) PBS_STRINGIFY_VALUE(value)
+#if defined(PBS_VERSION_MAJOR) && defined(PBS_VERSION_MINOR) && defined(PBS_VERSION_PATCH)
+#define PBS_PAYLOAD_VERSION PBS_STRINGIFY(PBS_VERSION_MAJOR) "." \
+    PBS_STRINGIFY(PBS_VERSION_MINOR) "." PBS_STRINGIFY(PBS_VERSION_PATCH)
+#else
+#define PBS_PAYLOAD_VERSION "unknown"
+#endif
+#define PBS_SESSION_STATE PBS_DATA_DIR "/session.state"
+#define PBS_CONTROLLER_LOG_LIMIT (256L * 1024L)
 
 
 /* An interrupted remote call may still have acquired resources. Do not issue
@@ -86,6 +100,131 @@ static FILE *open_report(const char *name, const char *mode) {
   FILE *f = fopen(path, mode);
   if (f) setvbuf(f, NULL, _IONBF, 0);
   return f;
+}
+
+int main(int argc, char **argv);
+
+/* Session bookkeeping for the structured report (session_report.h). */
+static int session_started;
+static int session_ended;
+static int session_report_fd = -1;
+static unsigned session_attempt;
+static int session_first_code;
+static char session_first_stage[32];
+static char session_first_detail[160];
+
+/* Record a problem in the report and in problems.txt; the first failure is
+ * kept for the summary, because later failures are usually its cascade. */
+static void session_problem(FILE *report, pbs_problem_severity severity,
+                            const char *stage, int code, const char *detail, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 5, 6)))
+#endif
+    ;
+static void session_problem(FILE *report, pbs_problem_severity severity,
+                            const char *stage, int code, const char *detail, ...) {
+  char text[160] = "";
+  if (detail) {
+    va_list arguments;
+    va_start(arguments, detail);
+    vsnprintf(text, sizeof text, detail, arguments);
+    va_end(arguments);
+  }
+  if (!session_started) return;
+  pbs_problem_record(report, severity, stage, code, 0, "%s", text);
+  if (severity >= PBS_PROBLEM_FAIL && !session_first_stage[0]) {
+    session_first_code = code;
+    snprintf(session_first_stage, sizeof session_first_stage, "%s", stage ? stage : "-");
+    snprintf(session_first_detail, sizeof session_first_detail, "%s", text);
+  }
+}
+
+static void session_begin(const char *arguments, int controller_enabled,
+                          pbs_instance_state instance) {
+  pbs_session_info info;
+  memset(&info, 0, sizeof info);
+  pbs_session_previous(PBS_SESSION_STATE, &info.previous);
+  /* Bounded files: this session's report replaces the oldest of five. */
+  pbs_session_rotate(PBS_DATA_DIR, "inject", ".txt", PBS_SESSION_REPORTS_KEPT);
+  struct stat controller_log;
+  if (!stat(PBS_DATA_DIR "/controller.log", &controller_log) &&
+      controller_log.st_size > PBS_CONTROLLER_LOG_LIMIT)
+    rename(PBS_DATA_DIR "/controller.log", PBS_DATA_DIR "/controller.1.log");
+  const uint32_t firmware = kernel_get_fw_version();
+  const pbs_ps5_offset_profile *layout = pbs_ps5_find_offsets(firmware);
+  char profile[96] = "missing: no measured profile or family for this firmware";
+  if (layout) {
+    snprintf(profile, sizeof profile, "0x%08x %s request=0x%x kind=0x%x initializers=%u",
+             layout->firmware, layout->firmware == firmware ? "exact" : "family-range",
+             layout->avcap2.request_size, layout->avcap2.kind_offset,
+             (unsigned)layout->remoteplay.initializer_count);
+  }
+  char context[192];
+  snprintf(context, sizeof context, "report=inject.txt fw=%08x version=%s", firmware,
+           PBS_PAYLOAD_VERSION);
+  pbs_problem_open(PBS_DATA_DIR "/problems.txt", context);
+  char running[96];
+  snprintf(running, sizeof running, "running pid=%d started=%lld\n", (int)getpid(),
+           (long long)time(NULL));
+  pbs_session_state_open(PBS_SESSION_STATE, running);
+  session_started = 1;
+  info.version = PBS_PAYLOAD_VERSION;
+  info.revision = PBS_PS5_RUNTIME_REVISION;
+  info.firmware = firmware;
+  info.profile = profile;
+  info.arguments = arguments;
+  info.controller_compiled = PBS_PS5_CONTROLLER;
+  info.controller_enabled = controller_enabled;
+  info.wall_time = (long long)time(NULL);
+  info.image_base = (uintptr_t)main;
+  FILE *report = open_report("inject.txt", "a");
+  if (report) {
+    pbs_session_write_header(report, &info);
+    pbs_session_section(report, "Startup");
+    if (info.previous.kind == PBS_PREVIOUS_CRASHED ||
+        info.previous.kind == PBS_PREVIOUS_UNCLEAN)
+      session_problem(report, PBS_PROBLEM_NOTE, "previous-session", 0,
+                      "%s: %s", pbs_previous_kind_name(info.previous.kind), info.previous.detail);
+    if (instance == PBS_INSTANCE_UNAVAILABLE)
+      session_problem(report, PBS_PROBLEM_WARN, "instance-guard", 0,
+                      "loopback port %d unavailable; a second injection is not detected",
+                      PBS_INSTANCE_GUARD_PORT);
+    if (!layout)
+      session_problem(report, PBS_PROBLEM_FATAL, "profile", 0,
+                      "firmware 0x%08x has no capture profile; run the dump payload and open an issue",
+                      firmware);
+    fclose(report);
+  }
+  session_report_fd = open(PBS_DATA_DIR "/inject.txt", O_WRONLY | O_APPEND | O_CREAT, 0666);
+  if (session_report_fd >= 0) pbs_session_install_crash_handler(session_report_fd, (uintptr_t)main);
+}
+
+/* Close the report with an Apple-style termination block. Returns status so
+ * every exit path can read `return session_end(1, "...")`. */
+static int session_end(int status, const char *termination) {
+  if (!session_started || session_ended) return status;
+  session_ended = 1;
+  FILE *report = open_report("inject.txt", "a");
+  if (report) {
+    pbs_session_section(report, "Summary");
+    fprintf(report, "Termination:       %s (exit %d)\n", termination ? termination : "-", status);
+    if (session_first_stage[0]) {
+      const char *name = pbs_problem_code_name(session_first_code);
+      const char *hint = pbs_problem_code_hint(session_first_code);
+      fprintf(report, "First Problem:     %s code=0x%08x%s%s%s%s\n", session_first_stage,
+              (unsigned)session_first_code, name ? " " : "", name ? name : "",
+              session_first_detail[0] ? " - " : "", session_first_detail);
+      if (hint) fprintf(report, "Hint:              %s\n", hint);
+    } else {
+      fprintf(report, "First Problem:     none\n");
+    }
+    pbs_problem_finish(report, status);
+    fclose(report);
+  }
+  char state[64];
+  int length = snprintf(state, sizeof state, "clean exit=%d\n", status);
+  if (length > 0) pbs_session_state_set(state, (unsigned)length);
+  return status;
 }
 
 static unsigned char scratch_zero[4096];
@@ -302,8 +441,11 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
   if (buffer <= 0) return -1;
   unsigned char *frame = malloc(0x200000);
   if (!frame) goto capture_free;
-  FILE *out = fopen("/data/pbs/h264.stream", "wb");
-  if (!out) goto capture_free;
+  /* The raw elementary stream is a diagnostic for timed captures. Live
+   * serving publishes frames over HTTP and must not depend on this file: a
+   * read-only or locked h264.stream used to stop the stream before it began. */
+  FILE *out = serving ? NULL : fopen("/data/pbs/h264.stream", "wb");
+  if (!out && !serving) goto capture_free;
   if (requested_video_bitrate && !bitrate_after_start) set_video_bitrate(f, ctx, handle);
   pbs_audio_t audio;
   memset(&audio, 0, sizeof audio);
@@ -336,10 +478,12 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
         if (sps_len > 0 && sps_len <= 128 && pps_len > 0 && pps_len <= 128 &&
             (metadata[0x18] & 31) == 7 && (metadata[0xa0] & 31) == 8) {
           const unsigned char annexb[4] = {0, 0, 0, 1};
-          fwrite(annexb, 1, 4, out);
-          fwrite(metadata + 0x18, 1, sps_len, out);
-          fwrite(annexb, 1, 4, out);
-          fwrite(metadata + 0xa0, 1, pps_len, out);
+          if (out) {
+            fwrite(annexb, 1, 4, out);
+            fwrite(metadata + 0x18, 1, sps_len, out);
+            fwrite(annexb, 1, 4, out);
+            fwrite(metadata + 0xa0, 1, pps_len, out);
+          }
           fprintf(f, "Annex B headers: SPS=%llu PPS=%llu\n",
                   (unsigned long long)sps_len, (unsigned long long)pps_len);
           if (serving) {
@@ -371,6 +515,7 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
             } else {
               snprintf(stream_failure, sizeof stream_failure,
                        "PBS: no free port %d-%d", port, port + PBS_H264_PORT_SCAN - 1);
+              session_problem(f, PBS_PROBLEM_FATAL, "http", 0, "%s", stream_failure);
             }
           }
         } else fprintf(f, "unexpected SPS/PPS metadata layout\n");
@@ -398,6 +543,7 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
           0x200000, (uint64_t)ctx->scratch + 0x300, 0, 0});
       if (rc == LONG_MIN) {
         fprintf(f, "ReadVideo timeout\n");
+        session_problem(f, PBS_PROBLEM_WARN, "read-video", 0, "ReadVideo did not answer");
         recover = serving && !ctx->asserted;
         break;
       }
@@ -426,6 +572,8 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
       if (bytes <= 0) usleep(1000);
       if (serving && capture_clock_ms() - last_video_ms >= 2000) {
         fprintf(f, "capture stalled: last ReadVideo=%s; reopening session\n", fmt_rc(rc));
+        session_problem(f, PBS_PROBLEM_WARN, "read-video", (int)rc,
+                        "no frame for 2 s; session reopened");
         recover = 1;
         break;
       }
@@ -448,7 +596,7 @@ static int capture_stream(FILE *f, pbs_inject_t *ctx, uint64_t handle, int secon
   }
   fprintf(f, "capture-fast: %llu reads, %llu bytes -> /data/pbs/h264.stream\n",
           (unsigned long long)frames, (unsigned long long)total);
-  fclose(out);
+  if (out) fclose(out);
 capture_free:
   free(frame);
   capture_call_fast(ctx, release, (uint64_t[6]){(uint64_t)buffer, 0, 0, 0, 0, 0});
@@ -488,6 +636,15 @@ static int release_capture_step(void *opaque,pbs_ps5_release_step step) {
 /* Production entry point: exported capture APIs and caller-owned handles. */
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "avserve";
+  /* The report records the launch arguments as received, before the
+   * avserve shorthand is expanded into the internal open request. */
+  char launch_arguments[192] = "";
+  for (int i = 1, used = 0; i < argc && used < (int)sizeof launch_arguments - 1; ++i) {
+    int n = snprintf(launch_arguments + used, sizeof launch_arguments - (size_t)used,
+                     "%s%s", i > 1 ? " " : "", argv[i]);
+    if (n < 0) break;
+    used += n;
+  }
   if (strcmp(mode, "avserve")) { notify("PBS: use avserve [720p|1080p|1440p|2160p] [bitrate=N] [minqp=N] [norate] [offsetdump] [dependencydump] [moduledump] [noaudio] [nocontroller] [port]"); return 1; }
   char *serve_args[] = {argv[0], "avopenfast", "SceRemotePlay", "grant", "11", "2", "0", "9999", "2560", "1440", "1"};
 #if defined(PBS_PS5_DEFAULT_1080P)
@@ -572,22 +729,40 @@ int main(int argc, char **argv) {
     argv = serve_args; argc = 10; mode = "avopenfast";
   }
 
+  /* Before touching any file: a running instance owns /data/pbs/inject.txt
+   * and the capture resources, so a second one must stop here. */
+  int instance_fd = -1;
+  pbs_instance_state instance = pbs_instance_acquire(&instance_fd, PBS_INSTANCE_GUARD_PORT);
+  if (instance == PBS_INSTANCE_RUNNING) {
+    notify("PBS is already running.\nUse its dashboard, or stop it before injecting again.");
+    return 0;
+  }
   if (mkdir(PBS_DATA_DIR, 0777) && errno != EEXIST) {
     notify("PBS: cannot create /data/pbs");
     return 1;
   }
-  FILE *startup_report = open_report("inject.txt", "a");
-  if (startup_report) {
-    uint32_t firmware = kernel_get_fw_version();
-    fprintf(startup_report, "PBS startup firmware=0x%08x capture_profile=%s\n",
-            firmware, pbs_ps5_find_offsets(firmware) ? "available" : "missing");
-    fprintf(startup_report,
-            "Runtime revision=%s exact-initializers=1 safe-worker-diagnostics=1\n",
-            PBS_PS5_RUNTIME_REVISION);
-    fprintf(startup_report, "Controller compiled=%d enabled=%d\n",
-            PBS_PS5_CONTROLLER, controller_enabled);
-    fclose(startup_report);
+  struct stat data_directory;
+  if (stat(PBS_DATA_DIR, &data_directory) || !S_ISDIR(data_directory.st_mode)) {
+    notify("PBS: /data/pbs is not a folder. Remove that file and retry.");
+    return 1;
   }
+  session_begin(launch_arguments, controller_enabled, instance);
+  FILE *startup_report = open_report("inject.txt", "a");
+  if (!startup_report) {
+    /* Without a report every later failure would be silent. */
+    notify("PBS: cannot write /data/pbs/inject.txt (storage full or read-only?)");
+    /* Still close session.state, or the next launch reports an unclean run. */
+    return session_end(1, "report file not writable");
+  }
+  fprintf(startup_report, "PBS startup firmware=0x%08x capture_profile=%s\n",
+          kernel_get_fw_version(),
+          pbs_ps5_find_offsets(kernel_get_fw_version()) ? "available" : "missing");
+  fprintf(startup_report,
+          "Runtime revision=%s exact-initializers=1 safe-worker-diagnostics=1\n",
+          PBS_PS5_RUNTIME_REVISION);
+  fprintf(startup_report, "Controller compiled=%d enabled=%d\n",
+          PBS_PS5_CONTROLLER, controller_enabled);
+  fclose(startup_report);
   if (module_file_dump) {
     FILE *dump_report = open_report("inject.txt", "a");
     if (dump_report) {
@@ -600,12 +775,12 @@ int main(int argc, char **argv) {
 
   if (!strcmp(mode, "avopen1") || !strcmp(mode, "avopenfast")) {
     /* Open the capture session; recovery retries only caller-owned resources. */
-    if (argc < 3) return 1;
+    if (argc < 3) return session_end(1, "invalid internal open request");
     const uint32_t capture_firmware = kernel_get_fw_version();
     const pbs_ps5_offset_profile *layout = pbs_ps5_find_offsets(capture_firmware);
     if (!layout) {
       notify("PBS: firmware capture layout unavailable; use dump payload");
-      return 1;
+      return session_end(1, "no capture profile for this firmware");
     }
     const pbs_ps5_avcap2_offsets *avcap = &layout->avcap2;
     if (controller_enabled) {
@@ -624,8 +799,14 @@ int main(int argc, char **argv) {
         rp->video_mode_offset + 4 > avcap->request_size ||
         avcap->kind_offset + 4 > avcap->request_size ||
         rp->mask_mode_offset + mask_span > avcap->request_size) {
+      {
+        FILE *report = open_report("inject.txt", "a");
+        session_problem(report, PBS_PROBLEM_FATAL, "profile", 0,
+                        "profile 0x%08x fails the request bounds check", layout->firmware);
+        if (report) fclose(report);
+      }
       notify("PBS: invalid capture layout");
-      return 1;
+      return session_end(1, "capture profile failed its bounds check");
     }
     const char *how = argc > 3 ? argv[3] : "none";
     int width = argc > 8 ? atoi(argv[8]) : 1280;
@@ -640,9 +821,11 @@ int main(int argc, char **argv) {
     /* Diagnostic native frame-rate enum: 0=30, 1=60; 2 is unverified.
      * Streaming keeps the verified 60 fps profile and matching timestamps. */
     uint32_t fps_mode = argc > 10 ? (uint32_t)strtoul(argv[10], NULL, 0) : 1;
-    if (fps_mode > 2 || (argc > 6 && !atoi(argv[6]) && fps_mode != 1)) return 1;
+    if (fps_mode > 2 || (argc > 6 && !atoi(argv[6]) && fps_mode != 1))
+      return session_end(1, "unsupported frame-rate mode");
     if (!((width == 1280 && height == 720) || (width == 1920 && height == 1080) ||
-          (width == 2560 && height == 1440) || (width == 3840 && height == 2160))) return 1;
+          (width == 2560 && height == 1440) || (width == 3840 && height == 2160)))
+      return session_end(1, "unsupported capture size");
     long (*call)(pbs_inject_t *, intptr_t, const uint64_t[6]) =
         !strcmp(mode, "avopenfast") ? capture_call_fast : capture_call;
     char failure_note[96] = "PBS: capture unavailable";
@@ -650,15 +833,22 @@ avopen_retry:;
     uint32_t requested_resolution;
     if (pbs_ps5_resolution_mode(capture_firmware,height,&requested_resolution)) {
       notify("PBS: 1440p capture unavailable on this firmware; select 1080p or 2160p");
-      return 1;
+      return session_end(1, "1440p is not offered by this firmware's capture tables");
     }
     int open_attempted = 0;
     int opened_session = 0;
+    /* Set when the admitted session's video-out mode asks for 1080p before
+     * any OpenVideo; cleanup then retries once at 1080p. */
+    int downgrade_before_open = 0;
     live_profile_ready = 0;
     int owned_session_closed = 1;
     int dump_this_open = 0;
     FILE *f = open_report("inject.txt", "a");
-    if (!f) return 1;
+    if (!f) return session_end(1, "report could not be reopened");
+    session_attempt++;
+    pbs_session_section(f, "Capture attempt %u: %dx%d feature %u%s", session_attempt,
+                        width, height, capture_feature,
+                        automatic_resolution ? " (automatic profile)" : "");
     fprintf(f, "%s %s %s\n", mode, argv[2], how);
     fprintf(f, "Capture lifecycle: owned-init + resource STOP cleanup v1\n");
     pbs_inject_t ctx;
@@ -666,8 +856,10 @@ avopen_retry:;
     capture_audio_unclosed = 0;
     if (pbs_inject_begin(argv[2], &ctx)) {
       fprintf(f, "begin failed errno=%d\n", errno);
+      session_problem(f, PBS_PROBLEM_FATAL, "attach", 0,
+                      "cannot attach to %s errno=%d (is Remote Play running?)", argv[2], errno);
       fclose(f);
-      return 1;
+      return session_end(1, "could not attach to SceRemotePlay");
     }
     unsigned char native_request[0x400];
     uint32_t native_usage = argc > 5 ? (uint32_t)strtoul(argv[5], NULL, 0) : 2;
@@ -678,10 +870,12 @@ avopen_retry:;
     if (pbs_ps5_worker_boot(&ctx, f)) {
       fprintf(f,
               "PS5 worker unavailable; refusing sustained capture with SceRemotePlay traced\n");
+      session_problem(f, PBS_PROBLEM_FATAL, "worker", 0,
+                      "Remote Play worker could not be booted");
       if (ctx.attached) pbs_inject_end(&ctx);
       fclose(f);
       notify("PBS: Remote Play worker unavailable; capture not started");
-      return 1;
+      return session_end(1, "Remote Play worker unavailable");
     }
     const intptr_t base = ctx.scratch;
     if (automatic_resolution && width == 2560 && height == 1440) {
@@ -693,8 +887,7 @@ avopen_retry:;
         if (probe_rc != LONG_MIN && (int32_t)(uint32_t)probe_rc >= 0 &&
             !pbs_inject_read_at(&ctx, base + 0x700, &output_mode, sizeof output_mode)) {
           fprintf(f, "Preflight videoOutMode=0x%x\n", output_mode);
-          if (output_mode == 0x10u ||
-              pbs_ps5_prefer_1080_before_open(capture_firmware, output_mode)) {
+          if (pbs_ps5_prefer_1080_before_open(capture_firmware, output_mode)) {
             width = 1920;
             height = 1080;
             capture_feature = 12;
@@ -706,19 +899,21 @@ avopen_retry:;
         }
         if (capture_call_uncertain || ctx.asserted) {
           fprintf(f, "Preflight videoOutMode interrupted/asserted; stopping capture; restart console before retry\n");
+          session_problem(f, PBS_PROBLEM_FATAL, "preflight", 0,
+                          "GetVideoOutMode interrupted or asserted; restart the console");
           (void)pbs_ps5_worker_shutdown(f);
           pbs_inject_end(&ctx);
           fclose(f);
           notify("PBS: video mode query interrupted. Restart the console before retrying.");
-          return 1;
+          return session_end(1, "video mode query interrupted");
         }
       }
-      /* FW13.42 was observed rejecting an OpenVideo request, but the screenshot
-       * does not expose GetVideoOutMode. Its native layout matches 13.60, so
-       * select the compatibility profile even when the preflight query fails.
+      /* Firmwares reported without a usable video-out mode (10.01, 13.42)
+       * start at 1080p even when the preflight query fails. Every other
+       * firmware is re-checked after admission, right before OpenVideo.
        * This only affects automatic startup, never explicit resolution modes. */
       if (width == 2560 && height == 1440 &&
-          pbs_ps5_prefer_1080_before_open(capture_firmware, 0u)) {
+          pbs_ps5_prefer_1080_without_mode(capture_firmware)) {
         width = 1920;
         height = 1080;
         capture_feature = 12;
@@ -741,17 +936,23 @@ avopen_retry:;
        * is rejected with 0x81950001, while the synthetic request from
        * beta.3 opens on the same console. Select that known working path
        * before the first open; a rejected OpenVideo must not be retried
-       * in this execution. */
+       * in this execution. An exact profile whose dump yielded no
+       * constructor initializers (FW 11.00, issue #20) uses the same
+       * synthetic path; a catalogue that is present but malformed is still
+       * refused below. */
       const int native_initializers = exact_profile &&
+          rp->initializers && rp->initializer_count &&
           capture_firmware != 0x09400008u && capture_firmware != 0x05500008u;
       if (native_initializers && pbs_ps5_apply_request_initializers(
                                params, avcap->request_size, rp)) {
         fprintf(f, "Native request initializer application failed; refusing incomplete exact profile\n");
+        session_problem(f, PBS_PROBLEM_FATAL, "request", 0,
+                        "initializer catalogue of profile 0x%08x is malformed", layout->firmware);
         (void)pbs_ps5_worker_shutdown(f);
         pbs_inject_end(&ctx);
         fclose(f);
         notify("PBS: invalid native request initializer catalogue");
-        return 1;
+        return session_end(1, "invalid native request initializer catalogue");
       }
       /* The constructor's mode selector references descriptors that native
        * RemotePlay fills after construction. PBS builds a synthetic request,
@@ -852,6 +1053,9 @@ avopen_retry:;
       }
       long ir = call(&ctx, fn_init, (uint64_t[6]){0, 0, 0, 0, 0, 0});
       fprintf(f, "Initialize() -> %s\n", fmt_rc(ir));
+      if (ir == LONG_MIN || (int32_t)(uint32_t)ir < 0 || ctx.asserted)
+        session_problem(f, PBS_PROBLEM_FAIL, "initialize", ir == LONG_MIN ? 0 : (int)ir,
+                        "sceAvcap2Initialize%s", ctx.asserted ? " asserted" : "");
       if (ir==LONG_MIN || ctx.asserted) { owned.uncertain=1; goto avopen_cleanup; }
       if ((int32_t)(uint32_t)ir<0) goto avopen_cleanup;
       owned.initialized=1;
@@ -872,6 +1076,13 @@ avopen_retry:;
       }
       long ar = call(&ctx, fn_set, (uint64_t[6]){grant_feature, (uint64_t)callback, 0, 0, 0, 0});
       fprintf(f, "SetCallback(%u) -> %s\n", grant_feature, fmt_rc(ar));
+      if (ar != LONG_MIN && pbs_ps5_callback_already_registered(ar))
+        session_problem(f, PBS_PROBLEM_NOTE, "resource", (int)ar,
+                        "feature %u already has a callback (previous PBS run or a system service)",
+                        grant_feature);
+      else if (ar == LONG_MIN || (int32_t)(uint32_t)ar < 0 || ctx.asserted)
+        session_problem(f, PBS_PROBLEM_FAIL, "resource", ar == LONG_MIN ? 0 : (int)ar,
+                        "SetCallback(%u) refused", grant_feature);
       if (ar==LONG_MIN || ctx.asserted) { owned.uncertain=1; goto avopen_cleanup; }
       if ((int32_t)(uint32_t)ar < 0 &&
           !pbs_ps5_callback_already_registered(ar)) goto avopen_cleanup;
@@ -884,6 +1095,9 @@ avopen_retry:;
       if (pbs_inject_write(&ctx, scratch_zero, 0x800)) goto avopen_cleanup;
       ar = call(&ctx, fn_change, (uint64_t[6]){grant_feature, (uint64_t)base + 0x600, 0, 0, 0, 0});
       fprintf(f, "ChangeState(%u, RUNNING) -> %s\n", grant_feature, fmt_rc(ar));
+      if (ar == LONG_MIN || (int32_t)(uint32_t)ar < 0 || ctx.asserted)
+        session_problem(f, PBS_PROBLEM_FAIL, "resource", ar == LONG_MIN ? 0 : (int)ar,
+                        "ChangeState(%u, RUNNING) refused", grant_feature);
       if (ar==LONG_MIN || ctx.asserted) { owned.uncertain=1; goto avopen_cleanup; }
       if ((int32_t)(uint32_t)ar < 0) goto avopen_cleanup;
       owned.running=1;
@@ -899,6 +1113,8 @@ avopen_retry:;
       if (mr == LONG_MIN || (int32_t)(uint32_t)mr < 0 ||
           pbs_inject_read_at(&ctx, base + 0x700, &video_mode, sizeof video_mode)) {
         fprintf(f, "GetVideoOutMode failed -> %s\n", fmt_rc(mr));
+        session_problem(f, PBS_PROBLEM_FAIL, "video-mode", mr == LONG_MIN ? 0 : (int)mr,
+                        "GetVideoOutMode after admission");
         goto avopen_cleanup;
       }
       /* Use the firmware's video-mode field, read immediately before OpenVideo. */
@@ -908,6 +1124,15 @@ avopen_retry:;
         goto avopen_cleanup;
       }
       fprintf(f, "Params videoOutMode=0x%x\n", video_mode);
+      if (pbs_ps5_can_downgrade_before_open(automatic_resolution, width, height,
+                                            capture_firmware, video_mode)) {
+        fprintf(f, "Admission videoOutMode=0x%x prefers 1080p; releasing before OpenVideo and retrying at 1080p\n",
+                video_mode);
+        session_problem(f, PBS_PROBLEM_NOTE, "auto-profile", 0,
+                        "1080p-class output 0x%x: 1440p skipped before OpenVideo", video_mode);
+        downgrade_before_open = 1;
+        goto avopen_cleanup;
+      }
     }
     if (native_template_found)
       pbs_ps5_dump_native_request_diff(f, scratch_zero + 8, native_request,
@@ -923,6 +1148,10 @@ avopen_retry:;
     if (rc==LONG_MIN || ctx.asserted) owned.uncertain=1;
     else if ((int32_t)(uint32_t)rc>=0) owned_session_closed=0;
     fprintf(f, "OpenVideo() -> %s%s\n", fmt_rc(rc), ctx.asserted ? " [ASSERT]" : "");
+    if (rc == LONG_MIN || (int32_t)(uint32_t)rc < 0 || ctx.asserted)
+      session_problem(f, PBS_PROBLEM_FATAL, "open-video", rc == LONG_MIN ? 0 : (int)rc,
+                      "%dx%d feature=%u resolution=%u%s", width, height, capture_feature,
+                      requested_resolution, rc == LONG_MIN ? " no response" : "");
     /* Venc propagates this code from several distinct failures. Preserve the
      * actual request and resolved export fingerprints instead of guessing a
      * resolution/bitrate downgrade. These observers issue no remote calls. */
@@ -974,7 +1203,11 @@ avopen_cleanup:;
     capture_release_context release_ctx={f,&ctx,call,fn_change,fn_clear,fn_term,base+0x600,grant_feature};
     int clear_ok = !pbs_ps5_release_capture(&owned,owned_session_closed,
                                            release_capture_step,&release_ctx);
-    if (!clear_ok) fprintf(f,"Capture cleanup incomplete; no automatic retry or profile change\n");
+    if (!clear_ok) {
+      fprintf(f,"Capture cleanup incomplete; no automatic retry or profile change\n");
+      session_problem(f, PBS_PROBLEM_FATAL, "cleanup", 0,
+                      "STOP/ClearCallback/Terminate incomplete; restart the console before retrying");
+    }
     if (pbs_ps5_worker_shutdown(f)) {
       fprintf(f,
               "PS5 worker cleanup incomplete; no automatic retry or profile change\n");
@@ -1004,6 +1237,15 @@ avopen_cleanup:;
         changing_profile = 1;
       }
     }
+    /* No OpenVideo was attempted: the admission was released, so a single
+     * retry at 1080p is safe. automatic_resolution=0 makes it one-shot. */
+    if (downgrade_before_open && !open_attempted && clear_ok && !ctx.asserted) {
+      automatic_resolution = 0;
+      width = 1920; height = 1080; capture_feature = 12;
+      previous_profile = (pbs_capture_profile){width, height, capture_feature};
+      usleep(250000);
+      goto avopen_retry;
+    }
     /* A rejected OpenVideo may leave a backend slot occupied even when the
      * public cleanup calls succeed. Reopen only after closing a real handle. */
     int server_running = live_request && pbs_h264_server_running();
@@ -1014,9 +1256,10 @@ avopen_cleanup:;
     }
     if (live_request) { pbs_h264_server_stop(); pbs_h264_server_wait(); }
     pbs_input_shutdown();
-    notify(live_server_started ? "PBS: streaming stopped"
-                               : (stream_failure[0] ? stream_failure : failure_note));
-    return live_server_started ? 0 : 1;
+    const char *closing = live_server_started ? "PBS: streaming stopped"
+                               : (stream_failure[0] ? stream_failure : failure_note);
+    notify(closing);
+    return session_end(live_server_started ? 0 : 1, closing);
   }
 
   return 1;

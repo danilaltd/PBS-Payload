@@ -69,6 +69,11 @@ int main(void) {
   check(0x11200005,0x11200005,0x2e0);
   check(0x11200000,0,0);
   check(0x11200001,0,0);
+  /* 11.00 is exact-only: build 0x11000043 was measured (issue #20); other
+   * 11.00 builds sit outside every family and stay refused. */
+  check(0x11000043,0x11000043,0x2e0);
+  check(0x11000042,0,0);
+  check(0x11000044,0,0);
   /* Numerically inside a family but absent from the supplied release list. */
   check(0x09300009,0,0);
   check(0x11500001,0,0);

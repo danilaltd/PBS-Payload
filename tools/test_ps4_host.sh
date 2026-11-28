@@ -55,6 +55,7 @@ run ps5-worker tests/ps5/worker_boot.c payload/src/platform/ps5/worker.c payload
 "$out/ps5-worker" handle-read
 "$out/ps5-worker" exit-failure
 run ps5-capture-fallback tests/ps5/test_capture_fallback.c
+run ps5-session-report tests/ps5/session_report.c payload/src/platform/ps5/session_report.c payload/src/common/diagnostics/problem_log.c
 run worker-probe -DPBS_PS4 tests/ps4/diagnostics/worker_probe.c payload/src/platform/ps4/diagnostics/worker_probe.c
 for worker in 0 1; do
   run control-$worker -DPBS_TEST_CONTROL -DPBS_PS4 -DPBS_PS4_REMOTE_AVCAP=1 -DPBS_PS4_WORKER_BOOT=$worker tests/ps4/system/control_rollback.c payload/src/platform/ps4/system/control.c

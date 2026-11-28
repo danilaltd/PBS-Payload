@@ -51,6 +51,10 @@ static int prepare(void) {
     }
     module = (uint32_t)rc;
   }
+  /* Breadcrumbs: a FW12.00 report (issue #9) loses the payload between the
+   * load and the first scePadInit line. Each step is on disk before it runs,
+   * so the last line plus the session report's Crash block locate it. */
+  log_result("Resolve virtual-pad exports module", (int)module);
   pad.init = (void *)kernel_dynlib_dlsym(getpid(), module, "scePadInit");
   pad.privilege = (void *)kernel_dynlib_dlsym(getpid(), module, "scePadSetProcessPrivilege");
   pad.add = (void *)kernel_dynlib_dlsym(getpid(), module, "scePadVirtualDeviceAddDevice");
@@ -61,6 +65,7 @@ static int prepare(void) {
     log_result("Required virtual-pad exports unavailable", -1);
     return -1;
   }
+  log_result("Calling scePadInit", 0);
   int rc = pad.init();
   log_result("scePadInit", rc);
   if (rc) {
