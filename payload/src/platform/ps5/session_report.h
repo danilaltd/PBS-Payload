@@ -57,15 +57,24 @@ const char *pbs_previous_kind_name(pbs_previous_kind kind);
 /* Open the state file for this process and mark it running. Returns 0 on
  * success; later updates are best effort. */
 int pbs_session_state_open(const char *path, const char *running_line);
-/* Replace the state line. Async-signal-safe. */
+/* Replace the state line and fsync it. Async-signal-safe. */
 void pbs_session_state_set(const char *line, unsigned length);
+
+/* Push a report to disk: fflush plus fsync. Writes that only reached the
+ * kernel are lost when the whole console crashes, and a console crash is
+ * exactly the failure these files must survive. */
+void pbs_session_sync(FILE *report);
+/* fsync a directory so a file created or renamed inside it survives a crash. */
+void pbs_session_sync_directory(const char *path);
 
 /* "13.60 (0x13600007)" */
 void pbs_session_firmware_label(uint32_t firmware, char *out, size_t size);
 
 void pbs_session_write_header(FILE *report, const pbs_session_info *info);
 
-/* "\n== <title> [+12.345s] ==\n", the offset counted from the header. */
+/* "\n== <title> [+12.345s] ==\n", the offset counted from the header. The
+ * report is synced to disk at every section, so the last section survives a
+ * console crash during the step it introduces. */
 void pbs_session_section(FILE *report, const char *title, ...)
 #if defined(__GNUC__)
     __attribute__((format(printf, 2, 3)))
