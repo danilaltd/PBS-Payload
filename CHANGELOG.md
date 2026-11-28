@@ -37,6 +37,13 @@ choice, one payload instance per console and a structured session report.
 
 ### Reliability and diagnostics
 
+- Move the default dashboard/stream port from 9999 to **7520** (PS4 and PS5).
+  9999 is IANA-assigned and its ten-port scan window reached 10008, inside
+  FreeBSD's ephemeral range (10000+). 7520-7529 is unassigned, has no
+  well-known default user and avoids the PS5 homebrew ports (9020/9021/9027,
+  9081, 9090, 12800, 1337, 2121). Pass `9999` as the last argument to keep the
+  old address. The PS5 single-instance guard moves from 39999, which an
+  outgoing connection could hold, to loopback 7530.
 - Refuse a second PBS instance. A second injection used to move to the next
   HTTP port, attach to SceRemotePlay again, borrow the first instance's
   resource callback and send `ChangeState(STOP)` for its feature on cleanup.

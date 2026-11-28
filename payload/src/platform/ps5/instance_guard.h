@@ -16,8 +16,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+/* Loopback only, right after the HTTP scan window (7520-7529). It must stay
+ * below 10000: FreeBSD hands out ephemeral ports from 10000 up, and an
+ * outgoing connection holding the guard port would read as "already
+ * running". main.c checks that the guard never falls inside the window. */
 #ifndef PBS_INSTANCE_GUARD_PORT
-#define PBS_INSTANCE_GUARD_PORT 39999
+#define PBS_INSTANCE_GUARD_PORT 7530
 #endif
 
 typedef enum {

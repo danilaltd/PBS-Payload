@@ -165,7 +165,7 @@ Deeper detail: [`docs/PS4_FIRMWARE_OFFSETS.txt`](docs/PS4_FIRMWARE_OFFSETS.txt),
 ## Usage
 
 Load `pbs.elf` with your payload loader. With no arguments the stream starts on
-port 9999 at 2560×1440 on modern profiles. The measured 3.20, 4.00, 4.51 and
+port 7520 at 2560×1440 on modern profiles. The measured 3.20, 4.00, 4.51 and
 5.10 builds start at 1920×1080 and offer 720p, 1080p and 2160p: their native
 resolution table has no 1440p entry.
 
@@ -174,7 +174,8 @@ pbs.elf avserve [720p|1080p|1440p|2160p] [bitrate=N] [minqp=N] [norate]
                 [offsetdump] [dependencydump] [moduledump] [noaudio] [nocontroller] [port]
 ```
 
-Open `http://<console-ip>:9999/` in a browser on the same network. Audio starts
+Open `http://<console-ip>:7520/` in a browser on the same network (before
+v0.4.0-beta.7 the default was 9999; pass `9999` as the last argument to keep it). Audio starts
 after a user gesture (browser autoplay policy). If the port is already taken by
 another process, the payload binds the next free port in a ten-port window and
 says which one in the console notification.

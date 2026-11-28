@@ -56,6 +56,12 @@
 #define PBS_PAYLOAD_VERSION "unknown"
 #endif
 #define PBS_SESSION_STATE PBS_DATA_DIR "/session.state"
+_Static_assert(PBS_INSTANCE_GUARD_PORT < PBS_HTTP_DEFAULT_PORT ||
+               PBS_INSTANCE_GUARD_PORT >= PBS_HTTP_DEFAULT_PORT + PBS_H264_PORT_SCAN,
+               "the instance guard must not occupy a port of the HTTP scan window");
+_Static_assert(PBS_HTTP_DEFAULT_PORT + PBS_H264_PORT_SCAN <= 10000 &&
+               PBS_INSTANCE_GUARD_PORT < 10000,
+               "default ports must stay below the FreeBSD ephemeral range");
 #define PBS_CONTROLLER_LOG_LIMIT (256L * 1024L)
 
 
@@ -655,7 +661,7 @@ int main(int argc, char **argv) {
     used += n;
   }
   if (strcmp(mode, "avserve")) { notify("PBS: use avserve [720p|1080p|1440p|2160p] [bitrate=N] [minqp=N] [norate] [offsetdump] [dependencydump] [moduledump] [noaudio] [nocontroller] [port]"); return 1; }
-  char *serve_args[] = {argv[0], "avopenfast", "SceRemotePlay", "grant", "11", "2", "0", "9999", "2560", "1440", "1"};
+  char *serve_args[] = {argv[0], "avopenfast", "SceRemotePlay", "grant", "11", "2", "0", PBS_STRINGIFY(PBS_HTTP_DEFAULT_PORT), "2560", "1440", "1"};
 #if defined(PBS_PS5_DEFAULT_1080P)
   serve_args[4] = "12"; serve_args[8] = "1920"; serve_args[9] = "1080";
 #elif defined(PBS_PS5_DEFAULT_720P)
@@ -1206,7 +1212,7 @@ avopen_retry:;
         opened_session = 1;
         owned_session_closed = 0;
         if (diagnostic_open_only) fprintf(f, "diagnostic open-only: closing handle without starting stream\n");
-        else if (argc > 6) capture_stream(f, &ctx, h, atoi(argv[6]), argc > 7 ? atoi(argv[7]) : 9999, width, height, capture_feature, audio_mode);
+        else if (argc > 6) capture_stream(f, &ctx, h, atoi(argv[6]), argc > 7 ? atoi(argv[7]) : PBS_HTTP_DEFAULT_PORT, width, height, capture_feature, audio_mode);
         intptr_t close_fn = pbs_resolve_in(ctx.pid, "libSceAvcap2.sprx", "sceAvcap2Close");
         if (close_fn && !ctx.asserted) {
           long close_rc = call(&ctx, close_fn, (uint64_t[6]){h, 0, 0, 0, 0, 0});
