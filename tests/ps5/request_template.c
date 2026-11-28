@@ -17,7 +17,7 @@ int main(void) {
     0x03200004u, 0x04000042u, 0x04510001u, 0x05000040u,
     0x05100023u, 0x05500008u, 0x06020004u, 0x07200005u,
     0x08400005u, 0x09200005u, 0x09400008u, 0x09600004u,
-    0x10010000u, 0x10600006u, 0x11200005u, 0x11400005u,
+    0x10010000u, 0x10600006u, 0x11000043u, 0x11200005u, 0x11400005u,
     0x11600005u, 0x12000043u, 0x12400009u, 0x12700001u,
     0x13000040u, 0x13200006u, 0x13420000u, 0x13600007u,
   };
@@ -74,6 +74,6 @@ int main(void) {
   assert(strstr(text, "+0x030..0x030 initializer"));
   assert(strstr(text, "+0x014..0x014 runtime"));
   assert(strstr(text, "+0x040..0x040 residual"));
-  puts("PS5 live native request signatures verified for all 24 exact profiles");
+  puts("PS5 live native request signatures verified for all 25 exact profiles");
   return 0;
 }

@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* PBS streaming payload. Research commands remain in the legacy repository. */
+/* PBS streaming payload for PS5.
+ *
+ * Flow: parse the avserve arguments, refuse a second instance, open the
+ * session report, then repeat capture attempts inside SceRemotePlay through
+ * a detached RPC worker: admission (Initialize, resource callback, RUNNING),
+ * request construction from the firmware profile, OpenVideo, live HTTP
+ * streaming, and an ordered release. A rejected OpenVideo is never retried
+ * in the same execution; profile changes reopen only after a clean close.
+ * Research and probing commands are not part of this payload. */
 #define PBS_DATA_DIR "/data/pbs"
 #include <errno.h>
 #include <fcntl.h>
@@ -341,7 +349,7 @@ static int pbs_audio_open(FILE *f, pbs_inject_t *ctx, pbs_audio_t *audio, unsign
   if (rc == LONG_MIN || (int32_t)(uint32_t)rc < 0 || ctx->asserted) return -1;
   ++capture_audio_unclosed;
   if (pbs_inject_read_at(ctx, ctx->scratch + 0x400, &audio->handle, sizeof audio->handle) || !audio->handle) {
-    fprintf(f, "Audio handle mancante\n");
+    fprintf(f, "Audio handle missing\n");
     return -1;
   }
   audio->buffer = (intptr_t)capture_call_fast(ctx, audio->alloc_fn, (uint64_t[6]){65536, 0, 0, 0, 0, 0});
@@ -374,7 +382,7 @@ static void pbs_audio_close(FILE *f, pbs_inject_t *ctx, pbs_audio_t *audio) {
   if (audio->raw) fclose(audio->raw);
   if (audio->info) fclose(audio->info);
   if (audio->analyze && audio->floats)
-    fprintf(f, "Audio analisi: rms=%.6f picco=%.6f campioni=%llu\n",
+    fprintf(f, "Audio analysis: rms=%.6f peak=%.6f samples=%llu\n",
             sqrt(audio->sumsq / (double)audio->floats), (double)audio->peak,
             (unsigned long long)audio->floats);
   fprintf(f, "Audio captured packets=%llu bytes=%llu\n",
@@ -382,7 +390,8 @@ static void pbs_audio_close(FILE *f, pbs_inject_t *ctx, pbs_audio_t *audio) {
   memset(audio, 0, sizeof *audio);
 }
 
-/* Drain at most rounds available audio packets into the reusable local frame buffer. */
+/* Drain up to `rounds` available audio packets through the reusable local
+ * frame buffer, then publish them or append them to the diagnostic files. */
 static void pbs_audio_drain(FILE *f, pbs_inject_t *ctx, pbs_audio_t *audio, unsigned char *frame, int rounds) {
   for (int i = 0; i < rounds && audio->read_fn; i++) {
     long rc = capture_call_fast(ctx, audio->read_fn, (uint64_t[6]){audio->handle,
@@ -787,7 +796,8 @@ int main(int argc, char **argv) {
       pbs_ps5_controller_configure();
     }
     const pbs_ps5_remoteplay_offsets *rp = &layout->remoteplay;
-    /* FW4.00 ends its request after the short 0x14-byte mask descriptor. */
+    /* 3.20 through 5.50 end their request after the short 0x14-byte mask
+     * descriptor (mask_span=0x14); 6.02 and later carry the 0x24 tail. */
     const uint32_t mask_span = rp->mask_span ? rp->mask_span : 0x24;
     if ((mask_span != 0x14 && mask_span != 0x24) ||
         avcap->request_size > 0x400 || avcap->request_size > sizeof scratch_zero - 8 ||
@@ -927,7 +937,8 @@ avopen_retry:;
       uint64_t size = avcap->request_size, common_size = 0x28;
       uint32_t feature = capture_feature;
       uint32_t usage = argc > 5 ? (uint32_t)strtoul(argv[5], NULL, 0) : 2;
-      /* Preflight may have changed the automatic profile since admission. */
+      /* The preflight or the conservative rule may have replaced the
+       * automatic 1440p profile; recompute the native resolution enum. */
       pbs_ps5_resolution_mode(capture_firmware,height,&requested_resolution);
       uint32_t resolution = requested_resolution;
       unsigned char *params = scratch_zero + 8;
@@ -954,9 +965,11 @@ avopen_retry:;
         notify("PBS: invalid native request initializer catalogue");
         return session_end(1, "invalid native request initializer catalogue");
       }
-      /* The constructor's mode selector references descriptors that native
-       * RemotePlay fills after construction. PBS builds a synthetic request,
-       * so keep the proven kind=0 path instead of enabling that mode. */
+      /* The constructor catalogue sets the request kind to 1, a mode whose
+       * descriptors native RemotePlay fills only after construction. Without
+       * them OpenVideo fails with 0x81950001 before IPC (12.00/13.00, #3 and
+       * #9). Clear the mode group between the rate and image descriptors on
+       * both request paths, keeping the proven kind=0 request. */
       size_t mode_begin = rp->rate.offset + rp->rate.size;
       if (mode_begin < rp->image.offset)
         memset(params + mode_begin, 0, rp->image.offset - mode_begin);
@@ -1062,7 +1075,11 @@ avopen_retry:;
     }
     if (!strcmp(how, "grant")) {
       grant_feature = capture_feature;
-      /* Use capture profiles from ra-config.json. Do not modify features owned by active services. */
+      /* The resource feature must match the capture size, as in
+       * ra-config.json: 10 for 2160p, 11 for 1440p, 12 for 1080p/720p. A
+       * feature that already has a callback (a previous PBS run that did not
+       * clear it, or a system service) is borrowed: PBS never clears a
+       * callback it did not register. */
       if (strcmp(mode, "avopenfast") ||
           grant_feature != (width == 3840 ? 10u : width == 2560 ? 11u : 12u)) goto avopen_cleanup;
       intptr_t fn_set = pbs_resolve_in(ctx.pid, "libSceResourceArbitrator.sprx", "sceResourceArbitratorSetCallback");

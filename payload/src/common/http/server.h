@@ -4,8 +4,10 @@
 #include <stdint.h>
 
 /* The listener binds the requested port or, when another process already owns
- * it (typically a previous payload instance), the next free port inside this
- * window. Callers advertise pbs_h264_server_port(), not the request. */
+ * it, the next free port inside this window. Callers advertise
+ * pbs_h264_server_port(), not the request. The PS5 payload refuses a second
+ * instance before capture (platform/ps5/instance_guard.h), so there the owner
+ * is never another PBS. */
 #define PBS_H264_PORT_SCAN 10
 /* RTP only: a sender that falls this far behind live treats the backlog as
  * stale, jumps to the newest frame and asks capture for a fresh IDR instead of

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Native virtual-pad exports replace the legacy prototype's fixed ioctls,
- * profile tables and demo input loop. No target-process injection or offsets. */
+/* Virtual controller backend: native libScePad virtual-device exports,
+ * resolved in this process. No target-process injection, no firmware offsets
+ * and no fixed ioctls; enabled only where the video selector has a profile. */
 #include "platform/ps5/controller.h"
 #if PBS_PS5_CONTROLLER
 #include "common/input/controller.h"
