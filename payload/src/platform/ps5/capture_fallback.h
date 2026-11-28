@@ -6,23 +6,48 @@
  * request. Prefer 1080p on the first open: a rejected attempt can leave the
  * encoder locked even after clearing the callback.
  *
- * FW13.42: a user reported OpenVideo=0x81950008, but did not provide the
- * request parameters or video-out mode. It has the same firmware-native
- * request layout as FW13.60 (verified against both memory dumps). Choose the
- * conservative profile regardless of an available video-out mode value,
- * pending hardware confirmation. Explicit 1440p/4K requests are unaffected.
- * FW10.01 is selected unconditionally because its supplied hardware log shows
- * the automatic 1440p request rejected on the first OpenVideo. The other pairs
- * are directly observed, not decoded HDR/4K enums.
- * FW13.60 also needs the conservative profile when the mode is unavailable
- * or differs from 0x14 only in the bits set by 0x14. */
+ * 1080p-class outputs: GetVideoOutMode values without the 4K bit (0x100)
+ * that only carry bits of 0x14. Observed on hardware: 0x10 on a 1080p monitor
+ * (FW13.60, issue #15) and 0x14 on a 1080p display (FW11.00, issue #20), both
+ * rejecting 1440p with 0x81950008 while 1080p opens. The console renders at
+ * the output resolution, so a 1440p capture of such an output only upscales:
+ * choosing 1080p loses nothing on any firmware. Zero means "not read". */
+static inline int pbs_ps5_output_is_1080_class(uint32_t video_mode) {
+  return video_mode != 0u && (video_mode & ~0x14u) == 0u;
+}
+
+/* Firmwares whose reports show an automatic 1440p rejection without a usable
+ * video-out mode. They start at 1080p regardless of the mode, pending hardware
+ * logs. FW10.01: the supplied log shows the first OpenVideo rejected. FW13.42:
+ * a user reported 0x81950008 without request parameters; it shares the
+ * FW13.60 native request layout (verified against both memory dumps).
+ * Explicit 1440p/4K requests are unaffected. */
+static inline int pbs_ps5_prefer_1080_without_mode(uint32_t firmware) {
+  return firmware == 0x10010000u ||
+         firmware == 0x13420000u;
+}
+
+/* The firmware/mode pairs below are directly observed, not decoded HDR/4K
+ * enums: 4K-class modes that still rejected 1440p on that firmware. */
 static inline int pbs_ps5_prefer_1080_before_open(
     uint32_t firmware, uint32_t video_mode) {
-  return firmware == 0x10010000u ||
-         firmware == 0x13420000u ||
+  return pbs_ps5_prefer_1080_without_mode(firmware) ||
+         pbs_ps5_output_is_1080_class(video_mode) ||
          (firmware == 0x12400009u && video_mode == 0x140u) ||
-         (firmware == 0x12700001u && video_mode == 0x144u) ||
-         (firmware == 0x13600007u && (video_mode & ~0x14u) == 0u);
+         (firmware == 0x12700001u && video_mode == 0x144u);
+}
+
+/* The preflight GetVideoOutMode runs before Initialize and fails on several
+ * firmwares (13.20 and 13.60 logs: "Preflight videoOutMode unavailable"); the
+ * admitted session reads it reliably right before OpenVideo. When that late
+ * value prefers 1080p, nothing has been opened yet: release the admission and
+ * retry once at 1080p. This is the only reopen allowed without a closed video
+ * handle, because no OpenVideo was attempted. */
+static inline int pbs_ps5_can_downgrade_before_open(
+    int automatic, int width, int height, uint32_t firmware,
+    uint32_t video_mode) {
+  return automatic && width == 2560 && height == 1440 &&
+         pbs_ps5_prefer_1080_before_open(firmware, video_mode);
 }
 
 /* Successful STOP/ClearCallback/Terminate calls prove only that PBS released

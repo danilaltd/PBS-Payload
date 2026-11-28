@@ -245,11 +245,17 @@
     },
     {
       "release": "11.00",
-      "firmware": "0x11000000",
-      "status": "unmeasured",
-      "reason": "no dump; it sits between the 10.01-10.60 family (0x2b8) and the measured 11.20 build (0x2e0), which use different request sizes",
-      "candidates": ["1001", "1160"],
-      "missing": ["libSceAvcap2.sprx.prefix.bin", "SceRemotePlay eboot.bin.prefix.bin"]
+      "firmware": "0x11000043",
+      "status": "exact",
+      "profile": "1100",
+      "expected": {
+        "request_size": "0x2e0",
+        "kind_offset": "0x1a0",
+        "native_size_store_rva": "0x57418"
+      },
+      "source": "ps5-11000043-dump.zip",
+      "evidence": "Dump of fw 0x11000043 (2026-11-23, issue #20): libSceAvcap2.sprx prefix and SceRemotePlay eboot prefix; tools/generate_ps5_offsets.py reported size=0x2e0 kind=0x1a0 constructor=0x57418. The reporter validated 1080p60 capture with audio on hardware",
+      "notes": "Avcap2 geometry matches 11.20-12.70; constructor 0x57418 differs from 11.20 (0x56888), so it is measured instead of inherited. No constructor initializers were recovered, so capture uses the synthetic request path. Exact-only: other 11.00 builds are refused"
     },
     {
       "release": "13.20",

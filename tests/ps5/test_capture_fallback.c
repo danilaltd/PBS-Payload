@@ -3,29 +3,83 @@
 #include <assert.h>
 #include <stdio.h>
 
+/* Mirror of main.c's automatic startup decision: preflight mode (0 when the
+ * query fails), conservative firmwares, then the admitted session's mode read
+ * right before OpenVideo. Returns the height that reaches OpenVideo. */
+static int automatic_open_height(uint32_t fw, uint32_t preflight, uint32_t admitted) {
+  int height = 1440;
+  if (preflight && pbs_ps5_prefer_1080_before_open(fw, preflight)) height = 1080;
+  if (height == 1440 && pbs_ps5_prefer_1080_without_mode(fw)) height = 1080;
+  if (pbs_ps5_can_downgrade_before_open(1, height == 1440 ? 2560 : 1920, height, fw, admitted))
+    height = 1080; /* released before OpenVideo, retried once at 1080p */
+  return height;
+}
+
 int main(void) {
+  /* Every hardware report on file: firmware, preflight, admitted mode, and the
+   * height that is known to open on that console. */
+  static const struct { uint32_t fw, preflight, admitted; int opens; const char *source; } reports[] = {
+    {0x13600007u, 0u, 0x10u, 1080, "#15 13.60 1080p monitor (1440p 0x81950008)"},
+    {0x13600007u, 0u, 0x138u, 1440, "#15 13.60 4K TV"},
+    {0x13200006u, 0u, 0x13cu, 1440, "#16 13.20 4K TV"},
+    {0x12000043u, 0x138u, 0x138u, 1440, "#9 12.00 after #3"},
+    {0x11000043u, 0u, 0x14u, 1080, "#20 11.00 1080p display (1440p 0x81950008)"},
+    {0x12400009u, 0x140u, 0x140u, 1080, "12.40 report, mode 0x140"},
+    {0x12700001u, 0x144u, 0x144u, 1080, "12.70 report, mode 0x144"},
+    {0x10010000u, 0u, 0u, 1080, "10.01 report, first open rejected"},
+    {0x13420000u, 0u, 0u, 1080, "13.42 report, no mode"},
+  };
+  for (unsigned i = 0; i < sizeof reports / sizeof reports[0]; ++i) {
+    int got = automatic_open_height(reports[i].fw, reports[i].preflight, reports[i].admitted);
+    if (got != reports[i].opens) {
+      fprintf(stderr, "FAIL %s: opens %dp, expected %dp\n", reports[i].source, got, reports[i].opens);
+      return 1;
+    }
+  }
+
   /* Bypass a known-rejected 1440p configuration before touching the encoder. */
   assert(pbs_ps5_prefer_1080_before_open(0x12700001u, 0x144u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0x14u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0x4u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0x10u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0x1u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0x100u));
   assert(pbs_ps5_prefer_1080_before_open(0x12400009u, 0x140u));
   assert(!pbs_ps5_prefer_1080_before_open(0x12400009u, 0x138u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x09400008u, 0x140u));
-  /* 13.42 lacks a video-mode log: choose a conservative automatic startup
-   * for either possible value, including an unavailable preflight query. */
-  assert(pbs_ps5_prefer_1080_before_open(0x13420000u, 0u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13420000u, 0x14u));
-  assert(pbs_ps5_prefer_1080_before_open(0x13420000u, 0x144u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0x144u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x12700001u, 0x14u));
   assert(!pbs_ps5_prefer_1080_before_open(0x12400009u, 0x144u));
-  assert(!pbs_ps5_prefer_1080_before_open(0x13400001u, 0x14u));
-  assert(pbs_ps5_prefer_1080_before_open(0x10010000u, 0u));
-  assert(pbs_ps5_prefer_1080_before_open(0x10010000u, 0x14u));
+  assert(!pbs_ps5_prefer_1080_before_open(0x09400008u, 0x140u));
+  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0x144u));
+  /* 1080p-class outputs (no 4K bit, only bits of 0x14) prefer 1080p on every
+   * firmware: 13.60 monitor reported 0x10 (#15), 11.00 display 0x14 (#20). */
+  assert(pbs_ps5_output_is_1080_class(0x10u));
+  assert(pbs_ps5_output_is_1080_class(0x14u));
+  assert(pbs_ps5_output_is_1080_class(0x4u));
+  assert(!pbs_ps5_output_is_1080_class(0u));
+  assert(!pbs_ps5_output_is_1080_class(0x1u));
+  assert(!pbs_ps5_output_is_1080_class(0x100u));
+  assert(!pbs_ps5_output_is_1080_class(0x138u));
+  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0x10u));
+  assert(pbs_ps5_prefer_1080_before_open(0x13600007u, 0x14u));
+  assert(pbs_ps5_prefer_1080_before_open(0x11000043u, 0x14u));
+  assert(pbs_ps5_prefer_1080_before_open(0x12700001u, 0x14u));
+  assert(pbs_ps5_prefer_1080_before_open(0x13400001u, 0x10u));
+  /* 4K outputs keep 1440p: 13.60 TV 0x138, 13.20 TV 0x13c, 12.00 0x138. */
+  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0x138u));
+  assert(!pbs_ps5_prefer_1080_before_open(0x13200006u, 0x13cu));
+  assert(!pbs_ps5_prefer_1080_before_open(0x12000043u, 0x138u));
+  assert(!pbs_ps5_prefer_1080_before_open(0x11000043u, 0x138u));
+  /* An unavailable mode (0) no longer forces 1080p on 13.60/11.00: the
+   * admitted session's mode decides before OpenVideo. */
+  assert(!pbs_ps5_prefer_1080_before_open(0x13600007u, 0u));
+  assert(!pbs_ps5_prefer_1080_before_open(0x11000043u, 0u));
+  /* Firmwares reported without a mode stay conservative for any value. */
+  assert(pbs_ps5_prefer_1080_without_mode(0x10010000u));
+  assert(pbs_ps5_prefer_1080_without_mode(0x13420000u));
+  assert(!pbs_ps5_prefer_1080_without_mode(0x13600007u));
+  assert(pbs_ps5_prefer_1080_before_open(0x13420000u, 0u));
+  assert(pbs_ps5_prefer_1080_before_open(0x13420000u, 0x144u));
+  assert(pbs_ps5_prefer_1080_before_open(0x10010000u, 0x138u));
+  /* Late downgrade: only the automatic 1440p startup, never explicit modes. */
+  assert(pbs_ps5_can_downgrade_before_open(1, 2560, 1440, 0x13600007u, 0x10u));
+  assert(!pbs_ps5_can_downgrade_before_open(0, 2560, 1440, 0x13600007u, 0x10u));
+  assert(!pbs_ps5_can_downgrade_before_open(1, 1920, 1080, 0x13600007u, 0x10u));
+  assert(!pbs_ps5_can_downgrade_before_open(1, 3840, 2160, 0x13600007u, 0x10u));
+  assert(!pbs_ps5_can_downgrade_before_open(1, 2560, 1440, 0x13600007u, 0x138u));
 
   assert(pbs_ps5_can_reopen_capture(1, 0, 1, 1));
   assert(!pbs_ps5_can_reopen_capture(1, 0, 0, 1));

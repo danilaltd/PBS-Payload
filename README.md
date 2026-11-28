@@ -102,6 +102,7 @@ Each row was disassembled from a dump of that firmware: the request geometry fro
 | 9.60 | `0x09600004` | `0x2b0` | `0x168` |
 | 10.01 | `0x10010000` | `0x2b8` | `0x188` |
 | 10.60 | `0x10600006` | `0x2b8` | `0x188` |
+| 11.00 | `0x11000043` | `0x2e0` | `0x1a0` |
 | 11.20 | `0x11200005` | `0x2e0` | `0x1a0` |
 | 11.40 | `0x11400005` | `0x2e0` | `0x1a0` |
 | 11.60 | `0x11600005` | `0x2e0` | `0x1a0` |
@@ -113,7 +114,7 @@ Each row was disassembled from a dump of that firmware: the request geometry fro
 | 13.42 | `0x13420000` | `0x2e8` | `0x1a8` |
 | 13.60 | `0x13600007` | `0x2e8` | `0x1a8` |
 
-Ten of them are **exact-only** (3.20, 4.00, 4.51, 5.00, 5.10, 5.50, 9.60, 11.20, 13.00, 13.20): another
+Eleven of them are **exact-only** (3.20, 4.00, 4.51, 5.00, 5.10, 5.50, 9.60, 11.00, 11.20, 13.00, 13.20): another
 build revision of the same release is refused instead of being served with a
 geometry it was never measured on.
 
@@ -139,13 +140,12 @@ release.
 | Release | Why it is refused | What it needs |
 | --- | --- | --- |
 | 9.00 | lies outside the 9.20–9.40 family | dump of `libSceAvcap2` + `SceRemotePlay` |
-| 11.00 | sits between the 10.01–10.60 geometry (`0x2b8`) and the measured 11.20 build (`0x2e0`) | dump |
 | 14.00 | beyond the last audited family (13.40–13.60) | dump |
 | 14.10 | beyond the last audited family (13.40–13.60) | dump |
 
 If your console reports one of these, the payload refuses to patch rather than
 risk a wrong request size. Run the dump build and open an issue with the
-archive — that is exactly how 3.20, 4.00, 4.51, 5.10, 11.20, 13.00, 13.20, 13.42 and
+archive — that is exactly how 3.20, 4.00, 4.51, 5.10, 11.00, 11.20, 13.00, 13.20, 13.42 and
 the other profiles were added.
 
 ### PS4
@@ -254,7 +254,7 @@ stops. Basic buttons, sticks and triggers are implemented; touch coordinates,
 motion and feedback are not. This feature is PS5 only.
 
 The backend resolves native `libScePad` exports locally and uses the existing
-firmware selector. Offline tests cover all 24 measured profile IDs, framing,
+firmware selector. Offline tests cover the measured profile IDs, framing,
 session ownership, browser focus loss and cleanup failures. Hardware validation
 on each firmware remains pending. API availability is checked when connecting;
 failure stops the operation. The diagnostic log is `/data/pbs/controller.log`.
@@ -269,12 +269,34 @@ Keep sending state at least every 100 ms while connected. Deletion happens only
 at payload shutdown; if it fails, `cleanup_required` and `last_rc` report it in
 status and the log.
 
+## Files on the console (PS5)
+
+Everything lives in `/data/pbs` and stays bounded across launches, so the folder
+never needs to be cleared by hand:
+
+| File | Content |
+| --- | --- |
+| `inject.txt` | This session's report. A fixed header (payload version, date, firmware, selected capture profile, launch arguments, how the previous session ended), one timeline section per capture attempt, and a `Summary` with the termination reason, the first problem and a hint. A fatal signal adds a `Crash` block with the faulting `rip` and its offset from `main`. |
+| `inject.1.txt` … `inject.4.txt` | The four previous sessions, newest first. When the header says the previous session crashed or did not finish, attach `inject.1.txt` too. |
+| `problems.txt` | Compact index of this session's problems: one `PROBLEM` line per failure with stage, SCE code and decoded name, then a `SUMMARY`. Read it first. |
+| `session.state` | One line (`running`, `clean` or `crashed`) read at the next launch. |
+| `controller.log` | Virtual controller steps; rotated to `controller.1.log` past 256 KiB. |
+
+Only one PBS runs per console: injecting it again while it streams shows a
+notification and leaves the running instance untouched. The guard is a
+loopback socket that the kernel releases on exit, crashes included, so no stale
+lock is ever left behind.
+
+When opening an issue, attach `inject.txt` and `problems.txt`.
+
 ## Known limits
 
 - **Hardware validation is uneven by design.** PS4 11.00 at 720p is validated on
   real hardware (180 s sessions, ~59.9 fps, decoded recording). PS5 profiles are
   verified by offline disassembly and bounds checks; the console smoke test is
-  the last step per release and some profiles have not had it yet.
+  the last step per release and some profiles have not had it yet. Community
+  reports confirm streaming on PS5 11.00 (1080p, issue #20), 12.00 (issue #9),
+  13.20 (1440p and 2160p with audio, issue #16) and 13.60 (issue #15).
 - **No native 4K, 120 fps or zero-latency claims.** 2160p is a selectable capture
   profile, not a promise about the encoder or the link.
 - **PS4 audio is disabled.** PS4 capture is validated on 11.00 and 14.00 at 720p;

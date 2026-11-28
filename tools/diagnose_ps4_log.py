@@ -30,6 +30,10 @@ CODE_NAMES = {
     0x80BF0001: "VencStartSequencePending",
     0x80BF000F: "VencNotStarted",
     0x80BF0011: "VencQueueState",
+    0x80C78000: "VencOpenFailed",
+    0x81950001: "Avcap2RequestRejected",
+    0x81950008: "Avcap2ProfileRejected",
+    0x819B0007: "ArbitratorCallbackRegistered",
 }
 CODE_HINTS = {
     0x80020003: "ESRCH: target process or thread is gone (for example a replaced RemotePlay process)",
@@ -45,6 +49,10 @@ CODE_HINTS = {
     0x80BF0001: "encoder core +0xb0a bit set: StartSequence did not complete (state 3)",
     0x80BF000F: "encoder not started; StartSequence never ran",
     0x80BF0011: "encoder dequeue after Close+Open; queue/generation state mismatch",
+    0x80C78000: "encoder rejected OpenVideo; Venc reports several distinct causes with this code, so PBS dumps the request and export fingerprints once",
+    0x81950001: "OpenVideo rejected the request before IPC: request layout or constructor constants do not match this firmware (issues #9, #12)",
+    0x81950008: "OpenVideo rejected this capture size for the current video output, e.g. 1440p on a 1080p display (issues #15, #20); start with 1080p",
+    0x819B0007: "resource feature already has a callback: a previous PBS run or a system service owns it",
 }
 
 SEVERITY_RANK = {"note": 0, "warn": 1, "fail": 2, "fatal": 3}

@@ -44,6 +44,14 @@ static const pbs_problem_code_entry pbs_problem_codes[] = {
    "encoder core +0xb0a bit set: StartSequence did not complete (state 3)"},
   {0x80bf000fu, "VencNotStarted", "encoder not started; StartSequence never ran"},
   {0x80bf0011u, "VencQueueState", "encoder dequeue after Close+Open; queue/generation state mismatch"},
+  {0x80c78000u, "VencOpenFailed",
+   "encoder rejected OpenVideo; Venc reports several distinct causes with this code, so PBS dumps the request and export fingerprints once"},
+  {0x81950001u, "Avcap2RequestRejected",
+   "OpenVideo rejected the request before IPC: request layout or constructor constants do not match this firmware (issues #9, #12)"},
+  {0x81950008u, "Avcap2ProfileRejected",
+   "OpenVideo rejected this capture size for the current video output, e.g. 1440p on a 1080p display (issues #15, #20); start with 1080p"},
+  {0x819b0007u, "ArbitratorCallbackRegistered",
+   "resource feature already has a callback: a previous PBS run or a system service owns it"},
 };
 
 static int pbs_problem_fd = -1;
