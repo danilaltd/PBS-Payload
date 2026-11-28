@@ -206,6 +206,11 @@ jobs:
     needs: [identity, checksums]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # A draft release is invisible to a read-only token: with the workflow's
+    # default contents: read, `gh release download` answers "release not
+    # found" and the dry run never ran. This job only downloads and reads.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
