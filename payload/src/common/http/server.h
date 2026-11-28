@@ -7,6 +7,12 @@
  * it (typically a previous payload instance), the next free port inside this
  * window. Callers advertise pbs_h264_server_port(), not the request. */
 #define PBS_H264_PORT_SCAN 10
+/* Default dashboard/stream port. 7520-7529 (the port plus its scan window)
+ * is unassigned in the IANA registry, has no well-known default user, stays
+ * clear of the PS5 homebrew services (loaders 9020/9021/9027, klog 9081,
+ * DPI 9090/12800, FTP 1337/2121) and sits below 10000, where FreeBSD starts
+ * its ephemeral ports. 9999 was IANA-assigned and its window reached 10008. */
+#define PBS_HTTP_DEFAULT_PORT 7520
 /* RTP only: a sender that falls this far behind live treats the backlog as
  * stale, jumps to the newest frame and asks capture for a fresh IDR instead of
  * replaying lag. A shorter stall keeps the queued frames. */
