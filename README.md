@@ -70,7 +70,7 @@ Design rules
 | **Transport** | HTTP MJPEG (`/frames`), RTP packetization for external players, capture restart and discontinuity handling |
 | **Viewer** | Built-in browser UI: live stats, resolution switching, forced keyframe, recording, download |
 | **Recording** | Writes an H.264 file on the console, served back from `/recordings/` |
-| **Firmware** | 24 measured PS5 profiles plus audited family ranges; PS4 runtime layout discovery |
+| **Firmware** | 25 measured PS5 profiles plus audited family ranges; PS4 runtime layout discovery |
 | **Diagnostics** | Offset, dependency and module dump payloads that produce the next firmware profile |
 | **Reliability** | Port fallback (ten candidates), RTP backlog resync with keyframe request, periodic keyframe refresh |
 

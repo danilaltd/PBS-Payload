@@ -62,6 +62,8 @@ int main(void) {
     assert(!memcmp(request + 0x1c, &fps, sizeof fps));
     assert(!memcmp(request + 0x28, &feature, sizeof feature));
   }
-  puts("PS5 native request initializers and dynamic override order verified for all 24 exact profiles");
+  /* 11.00 is exact but has no constructor initializers: it opens through the
+   * synthetic request, so it is deliberately absent from this list. */
+  puts("PS5 native request initializers and dynamic override order verified for the 24 exact profiles with a catalogue");
   return 0;
 }

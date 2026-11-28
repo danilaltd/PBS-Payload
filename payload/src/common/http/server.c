@@ -784,7 +784,7 @@ int pbs_h264_server_start_at_rate(int port, int width, int height, int fps,
   }
   pthread_mutex_unlock(&live.lock);
   signal(SIGPIPE, SIG_IGN);
-  /* A port owned by another instance must not abort the session: walk the
+  /* A port owned by another process must not abort the session: walk the
    * scan window and keep the first port that binds. SO_REUSEADDR covers
    * TIME_WAIT, not an active listener, so a real conflict still fails. */
   int fd = -1, bound_port = 0, last_error = 0;
