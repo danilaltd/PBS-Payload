@@ -83,7 +83,8 @@ void pbs_session_state_set(const char *line, unsigned length) {
     length -= (unsigned)written;
   }
   off_t end = lseek(session_state_fd, 0, SEEK_CUR);
-  if (end >= 0) (void)ftruncate(session_state_fd, end);
+  /* A failed truncate leaves a longer stale tail; the first line still wins. */
+  if (end >= 0 && ftruncate(session_state_fd, end)) return;
 }
 
 int pbs_session_state_open(const char *path, const char *running_line) {

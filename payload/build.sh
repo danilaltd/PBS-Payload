@@ -242,7 +242,7 @@ elif [[ $kind == stream || ( $kind == smoke && $platform == ps4 ) ]]; then
     done
     defines=("-DPBS_PS5_CONTROLLER=$ps5_controller")
     # The session report names the payload version; VERSION is major.minor.patch.
-    IFS=. read -r version_major version_minor version_patch < <(tr -d '[:space:]' < "$root/../VERSION")
+    IFS=. read -r version_major version_minor version_patch <<< "$(tr -d '[:space:]' < "$root/../VERSION")"
     defines+=("-DPBS_VERSION_MAJOR=${version_major:-0}" "-DPBS_VERSION_MINOR=${version_minor:-0}"
               "-DPBS_VERSION_PATCH=${version_patch:-0}")
     if [[ $ps5_controller == 1 ]]; then
