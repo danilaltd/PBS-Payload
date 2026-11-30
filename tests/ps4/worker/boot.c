@@ -16,27 +16,25 @@
 #define DETACH ((intptr_t)0x300002)
 #define MMAP ((intptr_t)0x300003)
 #define MUNMAP ((intptr_t)0x300004)
+#define MPROTECT ((intptr_t)0x300005)
 #define MAP_RESULT ((intptr_t)0x90000000)
 static int no_cave, no_export, fail_create, fail_thread_read, fail_accept;
-static int fail_detach, fail_scratch, fake_elf, expect_mmap;
+static int fail_detach, fail_scratch, fake_elf, expect_mmap, expect_exec;
+static int fail_mprotect, munmaps;
 static int creates, detaches, ends, opens, exits, calls;
 static pbs_worker_call_hook call_hook;
 static pbs_worker_read_hook read_hook;
 static pbs_worker_write_hook write_hook;
-
-int kernel_set_vmem_protection(pid_t pid, intptr_t addr, size_t len, int prot) {
-  assert(pid == 47 && addr == MAP_RESULT && len == 0x4000 &&
-         prot == (PROT_READ | PROT_EXEC));
-  return 0;
-}
 
 intptr_t pbs_resolve_in(pid_t pid, const char *module, const char *symbol) {
   assert(pid == 47);
   if (!strcmp(module, "libSceAvcap.sprx"))
     return !strcmp(symbol, "sceVshAvcapInit") ? 0x800010940 : 0;
   if (strcmp(module, "libkernel_sys.sprx")) return 0;
-  if (!strcmp(symbol, "mmap") || !strcmp(symbol, "sceKernelMmap")) return MMAP;
-  if (!strcmp(symbol, "munmap") || !strcmp(symbol, "sceKernelMunmap")) return MUNMAP;
+  if (!strcmp(symbol, "mmap")) return MMAP;
+  if (!strcmp(symbol, "munmap")) return MUNMAP;
+  if (!strcmp(symbol, "mprotect")) return MPROTECT;
+  if (!strncmp(symbol, "sceKernel", 9)) return 0;
   if (!strcmp(symbol, "pthread_create")) return CREATE;
   if (!strcmp(symbol, "pthread_detach")) return no_export ? 0 : DETACH;
   if (!strcmp(symbol, "scePthreadDetach")) return 0;
@@ -97,11 +95,20 @@ long pbs_inject_call_fast(pbs_inject_t *ctx, intptr_t fn, const uint64_t args[6]
   }
   if (fn == MUNMAP) {
     assert(args[0] == (uint64_t)MAP_RESULT && args[1] == 0x4000);
+    ++munmaps;
+    return 0;
+  }
+  if (fn == MPROTECT) {
+    assert(args[0] == (uint64_t)MAP_RESULT && args[1] == 0x4000 &&
+           args[2] == (PROT_READ | PROT_EXEC));
+    if (fail_mprotect) return fail_mprotect == 2 ? PBS_CALL_TIMEOUT : -1;
     return 0;
   }
   assert(fn == CREATE);
   assert(args[0] == SCRATCH + 0x700 && args[1] == 0 && args[2] && args[3]);
   if (expect_mmap) assert(args[2] == (uint64_t)MAP_RESULT);
+  if (expect_exec)
+    assert(args[2] >= 0x800010000 && args[2] < 0x800011000);
   assert(args[0] + sizeof(uint64_t) <= SCRATCH + PBS_PS4_CALL_STATE_OFF);
   ++creates;
   return fail_create ? PBS_CALL_TIMEOUT : 0;
@@ -145,10 +152,15 @@ static const pbs_ps4_firmware fw672 = {
     .layout_variant=PBS_PS4_LAYOUT_672,
     .worker_caps=PBS_PS4_WORKER_MMAP,
 };
+static const pbs_ps4_firmware fwexec = {
+    .version=0x11008001u,
+    .layout_variant=PBS_PS4_LAYOUT_GENERIC,
+    .worker_caps=PBS_PS4_WORKER_CAVE_EXEC,
+};
 static const pbs_ps4_firmware *fw_override;
 
 static void run(int expected, int worker_expected) {
-  creates = detaches = ends = opens = exits = calls = 0;
+  creates = detaches = ends = opens = exits = calls = munmaps = 0;
   pbs_inject_t ctx = {.pid=47, .attached=1, .scratch=SCRATCH, .scratch_len=4096,
                       .firmware=fw_override ? fw_override
                                             : pbs_ps4_firmware_find(0x11008001)};
@@ -176,10 +188,17 @@ static void run(int expected, int worker_expected) {
   fclose(log);
 }
 int main(void) {
-  fake_elf=1; run(0,1); fake_elf=0;
+  fw_override=&fwexec; expect_exec=1; fake_elf=1; run(0,1);
+  fw_override=NULL; expect_exec=0; fake_elf=0;
   run(0,1);
   no_cave=1; run(-1,0); no_cave=0;
-  fw_override=&fw672; expect_mmap=1; run(0,1); fw_override=NULL; expect_mmap=0;
+  fw_override=&fw672; expect_mmap=1; run(0,1);
+  fail_mprotect=1; run(-1,0); assert(munmaps==1);
+  fail_mprotect=2; run(-1,0); assert(munmaps==1);
+  fail_mprotect=0;
+  fail_create=1; run(-1,0); assert(munmaps==0);
+  fail_create=0;
+  fw_override=NULL; expect_mmap=0;
   no_export=1; run(-1,0); no_export=0;
   fail_create=1; run(-1,0); fail_create=0;
   fail_accept=1; run(-1,0); fail_accept=0;

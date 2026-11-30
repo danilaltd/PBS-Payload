@@ -8,9 +8,7 @@
 #include "platform/ps4/worker/address.h"
 #include "platform/ps4/system/trampoline.h"
 #include <elf.h>
-#include <errno.h>
 #include <sys/mman.h>
-#include <ps4/kernel.h>
 
 #define BOOT_THREAD_OFF 0x700u
 #define WORKER_MAP_SIZE 0x4000u
@@ -141,7 +139,12 @@ static intptr_t find_code_cave(pbs_inject_t *ctx, FILE *log, size_t need,
     intptr_t limit = anchor + 0x10000;
     int in_exec = 0;
     module_text text = {0, 0};
-    if (bounded && !module_text_range(ctx, anchor, &text)) {
+    if (bounded) {
+      if (module_text_range(ctx, anchor, &text)) {
+        fprintf(log, "worker boot: no executable PT_LOAD for %s near %p\n",
+                probes[p].module, (void *)anchor);
+        continue;
+      }
       start = text.start;
       limit = text.end;
       in_exec = 1;
@@ -255,12 +258,14 @@ int pbs_ps4_worker_boot(pbs_inject_t *ctx, FILE *log) {
 
   static const char *const mmap_names[] = {"mmap", "sceKernelMmap", NULL};
   static const char *const munmap_names[] = {"munmap", "sceKernelMunmap", NULL};
+  static const char *const mprotect_names[] = {"mprotect", NULL};
   unsigned worker_caps = ctx->firmware->worker_caps;
   if (!worker_caps) worker_caps = PBS_PS4_WORKER_CAVE_LEGACY;
-  intptr_t fn_mmap = 0, fn_munmap = 0;
+  intptr_t fn_mmap = 0, fn_munmap = 0, fn_mprotect = 0;
   if (worker_caps & PBS_PS4_WORKER_MMAP) {
     fn_mmap = resolve_first(ctx, log, mmap_names, "mmap");
     fn_munmap = resolve_first(ctx, log, munmap_names, "munmap");
+    fn_mprotect = resolve_first(ctx, log, mprotect_names, "mprotect");
   }
   intptr_t fn_create = resolve_first(ctx, log, thread_names, "pthread_create");
   intptr_t fn_detach = resolve_first(ctx, log, detach_names, "pthread_detach");
@@ -273,7 +278,8 @@ int pbs_ps4_worker_boot(pbs_inject_t *ctx, FILE *log) {
   intptr_t fn_sleep = resolve_first(ctx, log, sleep_names, "usleep");
   if (!fn_detach || !fn_create || !fn_socket || !fn_connect || !fn_recv ||
       !fn_send || !fn_close || !fn_sleep || !fn_setopt ||
-      ((worker_caps & PBS_PS4_WORKER_MMAP) && !fn_munmap)) {
+      ((worker_caps & PBS_PS4_WORKER_MMAP) &&
+       (!fn_mmap || !fn_munmap || !fn_mprotect))) {
     fprintf(log, "worker boot: missing target exports\n");
     pbs_worker_link_close(&boot_link);
     return -1;
@@ -313,10 +319,13 @@ int pbs_ps4_worker_boot(pbs_inject_t *ctx, FILE *log) {
     return -1;
   }
   if (mapped) {
-    int protect_rc = kernel_set_vmem_protection(ctx->pid, map, WORKER_MAP_SIZE,
-                                                PROT_READ | PROT_EXEC);
-    if (protect_rc) {
-      fprintf(log, "worker boot: mmap RW->RX failed rc=%d\n", protect_rc);
+    long protect_rc = pbs_inject_call_fast(
+        ctx, fn_mprotect,
+        (uint64_t[6]){(uint64_t)map, WORKER_MAP_SIZE, PROT_READ | PROT_EXEC,
+                      0, 0, 0});
+    if (protect_rc == PBS_CALL_TIMEOUT || (int32_t)protect_rc != 0) {
+      fprintf(log, "worker boot: mmap RW->RX failed rc=%016llx\n",
+              (unsigned long long)protect_rc);
       pbs_ps4_worker_place_release(ctx, &placement);
       pbs_worker_link_close(&boot_link);
       return -1;
