@@ -256,7 +256,7 @@ int pbs_ps4_worker_boot(pbs_inject_t *ctx, FILE *log) {
   static const char *const setopt_names[] = {"setsockopt", NULL};
   static const char *const sleep_names[] = {"usleep", NULL};
 
-  static const char *const mmap_names[] = {"mmap", "sceKernelMmap", NULL};
+  static const char *const mmap_names[] = {"mmap", NULL};
   static const char *const munmap_names[] = {"munmap", "sceKernelMunmap", NULL};
   static const char *const mprotect_names[] = {"mprotect", NULL};
   unsigned worker_caps = ctx->firmware->worker_caps;
